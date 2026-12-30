@@ -1,0 +1,174 @@
+name: Build & Release
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up MSVC (x64)
+        shell: pwsh
+        run: |
+          $vswhere = Join-Path (Get-Item 'Env:ProgramFiles(x86)').Value 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { throw 'Visual Studio with C++ tools not found.' }
+          $vcvars = Join-Path $vs 'VC\Auxiliary\Build\vcvars64.bat'
+          $before = @{}
+          Get-ChildItem env: | ForEach-Object { $before[$_.Name] = $_.Value }
+          $envLines = & cmd.exe /c ('call "' + $vcvars + '" >nul && set')
+          if ($LASTEXITCODE -ne 0) { throw "vcvars64.bat failed ($LASTEXITCODE)" }
+          foreach ($line in $envLines) {
+            if ($line -match '^([^=]+)=(.*)$') {
+              $name = $Matches[1]
+              $value = $Matches[2]
+              if ($before[$name] -cne $value) {
+                "$name=$value" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+              }
+            }
+          }
+
+      - name: Check that the tag matches src/version.h
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $v = [regex]::Match((Get-Content -Raw src/version.h), 'LCG_VERSION_STR "([\d.]+)"').Groups[1].Value
+          if ($env:GITHUB_REF_NAME -ne "v$v") { throw "Tag $env:GITHUB_REF_NAME does not match version $v" }
+
+      - name: Build LaptopChargeGuard (MSVC, static CRT)
+        shell: pwsh
+        run: .\scripts\build-msvc.ps1 -Stage App
+
+      # Signing runs only for tags, once the SIGNPATH_* repository variables and token are configured.
+      - name: Upload unsigned LaptopChargeGuard.exe
+        id: unsigned-app
+        if: startsWith(github.ref, 'refs/tags/v') && vars.SIGNPATH_ORGANIZATION_ID != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: unsigned-app
+          path: bin/LaptopChargeGuard.exe
+
+      - name: Sign LaptopChargeGuard.exe
+        if: startsWith(github.ref, 'refs/tags/v') && vars.SIGNPATH_ORGANIZATION_ID != ''
+        uses: signpath/github-action-submit-signing-request@v2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG }}
+          github-artifact-id: ${{ steps.unsigned-app.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: bin
+
+      - name: Build Setup
+        shell: pwsh
+        run: .\scripts\build-msvc.ps1 -Stage Setup
+
+      # Signing runs only for tags, once the SIGNPATH_* repository variables and token are configured.
+      - name: Upload unsigned LaptopChargeGuard-Setup.exe
+        id: unsigned-setup
+        if: startsWith(github.ref, 'refs/tags/v') && vars.SIGNPATH_ORGANIZATION_ID != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: unsigned-setup
+          path: bin/LaptopChargeGuard-Setup.exe
+
+      - name: Sign LaptopChargeGuard-Setup.exe
+        if: startsWith(github.ref, 'refs/tags/v') && vars.SIGNPATH_ORGANIZATION_ID != ''
+        uses: signpath/github-action-submit-signing-request@v2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG }}
+          github-artifact-id: ${{ steps.unsigned-setup.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: bin
+
+      - name: Collect files and checksums
+        shell: pwsh
+        run: |
+          Copy-Item bin\LaptopChargeGuard.exe .
+          Copy-Item bin\LaptopChargeGuard-Setup.exe .
+          $lines = foreach ($f in 'LaptopChargeGuard.exe', 'LaptopChargeGuard-Setup.exe') {
+            "{0}  {1}" -f (Get-FileHash $f -Algorithm SHA256).Hash.ToLower(), $f
+          }
+          $lines[0] | Set-Content -NoNewline -Encoding ascii LaptopChargeGuard.exe.sha256
+          Add-Content -NoNewline -Encoding ascii LaptopChargeGuard.exe.sha256 "  LaptopChargeGuard.exe`n"
+          $lines | Set-Content -Encoding ascii SHA256SUMS.txt
+          Get-Content SHA256SUMS.txt
+
+      - name: Show embedded version info
+        shell: pwsh
+        run: |
+          foreach ($f in 'LaptopChargeGuard.exe', 'LaptopChargeGuard-Setup.exe') {
+            $v = (Get-Item $f).VersionInfo
+            "{0}: FileVersion={1} ProductVersion={2} Company={3} Description={4}" -f $f, $v.FileVersion, $v.ProductVersion, $v.CompanyName, $v.FileDescription
+          }
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: LaptopChargeGuard-windows-x64
+          path: |
+            LaptopChargeGuard.exe
+            LaptopChargeGuard-Setup.exe
+            LaptopChargeGuard.exe.sha256
+            SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $shaExe = (Get-FileHash LaptopChargeGuard.exe -Algorithm SHA256).Hash.ToLower()
+          $shaSetup = (Get-FileHash LaptopChargeGuard-Setup.exe -Algorithm SHA256).Hash.ToLower()
+          $notes = @"
+          ## LaptopChargeGuard $tag
+
+          Ultra-lightweight (~2 MB RAM) native C++17 / Win32 Windows tray utility for laptop hardware battery charge limiting, EC bypass power, and live hardware telemetry.
+
+          ### Highlights
+          - First public release.
+          - Hardware charge limits for HONOR / HUAWEI, ASUS, Lenovo ThinkPad and IdeaPad / Legion. Other laptops, including Dell, are read-only.
+          - Live battery, temperature and CPU / RAM readings from the tray.
+          - Installs to Program Files, so other programs cannot replace the file that runs with administrator rights.
+          - Updates download and run the verified installer.
+
+          ### Downloads
+          - **`LaptopChargeGuard-Setup.exe`** — Recommended standalone installer (bilingual 中文 / English, installs to `Program Files\LaptopChargeGuard`, one UAC prompt, optional startup).
+          - **`LaptopChargeGuard.exe`** — Portable single-file 64-bit Windows executable (zero runtime dependencies).
+
+          ### SHA-256 Checksums
+          ```
+          $shaExe  LaptopChargeGuard.exe
+          $shaSetup  LaptopChargeGuard-Setup.exe
+          ```
+          "@
+          $files = @(
+            'LaptopChargeGuard.exe',
+            'LaptopChargeGuard-Setup.exe',
+            'LaptopChargeGuard.exe.sha256',
+            'SHA256SUMS.txt'
+          )
+          gh release view $tag --json tagName *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag @files --clobber
+          } else {
+            $notes | Set-Content -Encoding utf8 release_notes.md
+            gh release create $tag @files --title "LaptopChargeGuard $tag" --notes-file release_notes.md
+          }
+          if ($LASTEXITCODE -ne 0) { throw "GitHub release failed for $tag ($LASTEXITCODE)" }
