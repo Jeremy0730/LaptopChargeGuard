@@ -87,8 +87,8 @@ powershell -ExecutionPolicy Bypass -File scripts\build-msvc.ps1
 
 ### 输出文件
 
-- `bin/LaptopChargeGuard.exe`（约 1.1 MB）
-- `bin/LaptopChargeGuard-Setup.exe`（约 1.4 MB）
+- `bin/LaptopChargeGuard.exe`（约 528 KB）
+- `bin/LaptopChargeGuard-Setup.exe`（约 749 KB）
 
 ### 运行编译结果
 

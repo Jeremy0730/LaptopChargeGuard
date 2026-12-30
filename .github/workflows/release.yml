@@ -104,9 +104,9 @@ jobs:
           $lines = foreach ($f in 'LaptopChargeGuard.exe', 'LaptopChargeGuard-Setup.exe') {
             "{0}  {1}" -f (Get-FileHash $f -Algorithm SHA256).Hash.ToLower(), $f
           }
-          $lines[0] | Set-Content -NoNewline -Encoding ascii LaptopChargeGuard.exe.sha256
-          Add-Content -NoNewline -Encoding ascii LaptopChargeGuard.exe.sha256 "  LaptopChargeGuard.exe`n"
-          $lines | Set-Content -Encoding ascii SHA256SUMS.txt
+          # LF line endings, so that sha256sum -c also works on other systems.
+          "$($lines[0])`n" | Set-Content -NoNewline -Encoding ascii LaptopChargeGuard.exe.sha256
+          (($lines -join "`n") + "`n") | Set-Content -NoNewline -Encoding ascii SHA256SUMS.txt
           Get-Content SHA256SUMS.txt
 
       - name: Show embedded version info
@@ -136,6 +136,7 @@ jobs:
           $tag = $env:GITHUB_REF_NAME
           $shaExe = (Get-FileHash LaptopChargeGuard.exe -Algorithm SHA256).Hash.ToLower()
           $shaSetup = (Get-FileHash LaptopChargeGuard-Setup.exe -Algorithm SHA256).Hash.ToLower()
+          # A literal backtick is written as two inside this here-string.
           $notes = @"
           ## LaptopChargeGuard $tag
 
@@ -149,14 +150,14 @@ jobs:
           - Updates download and run the verified installer.
 
           ### Downloads
-          - **`LaptopChargeGuard-Setup.exe`** — Recommended standalone installer (bilingual 中文 / English, installs to `Program Files\LaptopChargeGuard`, one UAC prompt, optional startup).
-          - **`LaptopChargeGuard.exe`** — Portable single-file 64-bit Windows executable (zero runtime dependencies).
+          - **``LaptopChargeGuard-Setup.exe``** — Recommended standalone installer (bilingual 中文 / English, installs to ``Program Files\LaptopChargeGuard``, one UAC prompt, optional startup).
+          - **``LaptopChargeGuard.exe``** — Portable single-file 64-bit Windows executable (zero runtime dependencies).
 
           ### SHA-256 Checksums
-          ```
+          ``````
           $shaExe  LaptopChargeGuard.exe
           $shaSetup  LaptopChargeGuard-Setup.exe
-          ```
+          ``````
           "@
           $files = @(
             'LaptopChargeGuard.exe',
